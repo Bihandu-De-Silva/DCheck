@@ -4,6 +4,10 @@ from typing import Any
 
 import pytest
 
+from conftest import make_db, write_rules
+from dcheck.config import load_rules_file
+from dcheck.database import Database
+from dcheck.errors import ConfigError
 from dcheck.models import CheckDef, RuleOutcome, RunContext
 from dcheck.rules import RULES, Rule, get_rule, register
 
@@ -106,3 +110,100 @@ def test_default_targets_without_table():
 def test_rule_is_abstract():
     with pytest.raises(TypeError):
         Rule()
+
+
+def make_not_null_check(column: str = "id", table: str = "t") -> CheckDef:
+    return CheckDef(
+        index=1,
+        name="nn",
+        type="not_null",
+        severity="error",
+        description="",
+        timeout_seconds=None,
+        table=table,
+        params={"column": column},
+    )
+
+
+def run_not_null(tmp_path, rows, column="id", table="t"):
+    db_path = make_db(
+        tmp_path,
+        {table: (f"CREATE TABLE {table} (id INTEGER, name TEXT)", rows)},
+    )
+    db = Database(db_path)
+    try:
+        check = make_not_null_check(column=column, table=table)
+        ctx = RunContext(today="2026-12-27", sample_limit=3)
+        return get_rule("not_null")().run(db, check, ctx)
+    finally:
+        db.close()
+
+
+def test_not_null_pass(tmp_path):
+    outcome = run_not_null(tmp_path, [(1, "a"), (2, "b")])
+    assert outcome.passed is True
+    assert outcome.failures == 0
+    assert outcome.message == "no NULL values in t.id"
+    assert outcome.samples == []
+
+
+def test_not_null_fail(tmp_path):
+    outcome = run_not_null(tmp_path, [(1, "a"), (None, "b"), (None, "c"), (4, "d")])
+    assert outcome.passed is False
+    assert outcome.failures == 2
+    assert outcome.message == "2 rows with NULL in t.id"
+    assert outcome.samples == [{"id": None}, {"id": None}]
+
+
+def test_not_null_empty_table_passes(tmp_path):
+    outcome = run_not_null(tmp_path, [])
+    assert outcome.passed is True
+    assert outcome.failures == 0
+    assert outcome.message == "no NULL values in t.id"
+    assert outcome.samples == []
+
+
+def test_not_null_only_nulls_fails_all_rows(tmp_path):
+    outcome = run_not_null(tmp_path, [(None, "a"), (None, "b")])
+    assert outcome.passed is False
+    assert outcome.failures == 2
+    assert outcome.message == "2 rows with NULL in t.id"
+    assert outcome.samples == [{"id": None}, {"id": None}]
+
+
+def test_not_null_single_failure_message(tmp_path):
+    outcome = run_not_null(tmp_path, [(None, "a")])
+    assert outcome.failures == 1
+    assert outcome.message == "1 row with NULL in t.id"
+
+
+def test_not_null_targets():
+    check = make_not_null_check()
+    assert get_rule("not_null").targets(check) == [("t", "id")]
+
+
+def test_not_null_config_missing_column(tmp_path):
+    path = write_rules(
+        tmp_path,
+        'schema_version = 1\n\n[[checks]]\nname = "orders_id_not_null"\n'
+        'type = "not_null"\ntable = "orders"\n',
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        load_rules_file(path)
+    assert excinfo.value.messages == [
+        'check #1 ("orders_id_not_null"): missing required key \'column\''
+    ]
+
+
+def test_not_null_config_bad_identifier(tmp_path):
+    path = write_rules(
+        tmp_path,
+        'schema_version = 1\n\n[[checks]]\nname = "orders_id_not_null"\n'
+        'type = "not_null"\ntable = "orders"\ncolumn = "bad col"\n',
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        load_rules_file(path)
+    assert excinfo.value.messages == [
+        'check #1 ("orders_id_not_null"): \'column\' must be a valid '
+        "identifier (letters, digits, underscore; must not start with a digit)"
+    ]

@@ -220,3 +220,200 @@ def test_invalid_utf8_file(tmp_path):
     with pytest.raises(RulesFileError) as excinfo:
         load_rules_file(str(path))
     assert str(excinfo.value).startswith(f"{path}: ")
+
+
+def check_toml(
+    name: str = "c1",
+    rule_type: str = "not_null",
+    extra: str = 'table = "orders"\ncolumn = "id"',
+) -> str:
+    body = f'name = "{name}"\ntype = "{rule_type}"'
+    if extra:
+        body += "\n" + extra
+    return "schema_version = 1\n\n[[checks]]\n" + body + "\n"
+
+
+def test_minimal_valid_file_builds_checkdef(tmp_path):
+    path = write_rules(tmp_path, "schema_version = 1\n" + CHECK_BLOCK)
+    config = load_rules_file(path)
+    assert len(config.checks) == 1
+    check = config.checks[0]
+    assert check.index == 1
+    assert check.name == "orders_id_not_null"
+    assert check.type == "not_null"
+    assert check.severity == "error"
+    assert check.description == ""
+    assert check.timeout_seconds is None
+    assert check.table == "orders"
+    assert check.params == {"column": "id"}
+
+
+def test_valid_multi_check_file_keeps_file_order(tmp_path):
+    text = (
+        check_toml("first")
+        + "\n[[checks]]\n"
+        + 'name = "second"\n'
+        + 'type = "not_null"\n'
+        + 'severity = "warning"\n'
+        + 'description = "Second check."\n'
+        + "timeout_seconds = 5\n"
+        + 'table = "orders"\n'
+        + 'column = "total"\n'
+    )
+    path = write_rules(tmp_path, text)
+    checks = load_rules_file(path).checks
+    assert [check.index for check in checks] == [1, 2]
+    assert [check.name for check in checks] == ["first", "second"]
+    assert checks[1].severity == "warning"
+    assert checks[1].description == "Second check."
+    assert checks[1].timeout_seconds == 5
+    assert checks[1].params == {"column": "total"}
+
+
+def test_unknown_rule_type_with_suggestion(tmp_path):
+    path = write_rules(tmp_path, check_toml(rule_type="not_nul", extra='table = "orders"'))
+    assert load_errors(path) == [
+        'check #1 ("c1"): unknown rule type \'not_nul\' '
+        "(did you mean 'not_null'?)"
+    ]
+
+
+def test_unknown_type_skips_rule_checks_but_validates_others(tmp_path):
+    text = (
+        check_toml("bad", rule_type="bogus", extra='table = "orders"\ncolumn = "id"')
+        + "\n[[checks]]\n"
+        + 'name = "good"\ntype = "not_null"\ntable = "orders"\ncolumn = "id"\n'
+    )
+    path = write_rules(tmp_path, text)
+    assert load_errors(path) == [
+        'check #1 ("bad"): unknown rule type \'bogus\'',
+        'check #1 ("bad"): unknown key \'column\'',
+    ]
+
+
+def test_unknown_key_in_not_null_with_suggestion(tmp_path):
+    text = check_toml(extra='table = "orders"\ncolumn = "id"\ncolum = "x"')
+    path = write_rules(tmp_path, text)
+    assert load_errors(path) == [
+        'check #1 ("c1"): unknown key \'colum\' (did you mean \'column\'?)'
+    ]
+
+
+def test_missing_required_column(tmp_path):
+    path = write_rules(tmp_path, check_toml(extra='table = "orders"'))
+    assert load_errors(path) == [
+        'check #1 ("c1"): missing required key \'column\''
+    ]
+
+
+def test_missing_required_name(tmp_path):
+    text = 'schema_version = 1\n\n[[checks]]\ntype = "not_null"\ntable = "orders"\ncolumn = "id"\n'
+    path = write_rules(tmp_path, text)
+    assert load_errors(path) == [
+        "check #1: missing required key 'name'",
+    ]
+
+
+def test_duplicate_check_names(tmp_path):
+    block = (
+        '\n[[checks]]\nname = "dup"\ntype = "not_null"\n'
+        'table = "orders"\ncolumn = "id"\n'
+    )
+    path = write_rules(tmp_path, "schema_version = 1\n" + block + block)
+    assert load_errors(path) == [
+        'check #2 ("dup"): duplicate check name'
+    ]
+
+
+def test_bad_name_reports_without_name_in_prefix(tmp_path):
+    path = write_rules(tmp_path, check_toml("has space"))
+    assert load_errors(path) == [
+        "check #1: 'name' must match "
+        "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+    ]
+
+
+def test_bad_table_identifier(tmp_path):
+    text = check_toml(extra='table = "orders; DROP TABLE orders"\ncolumn = "id"')
+    path = write_rules(tmp_path, text)
+    assert load_errors(path) == [
+        'check #1 ("c1"): \'table\' must be a valid identifier '
+        "(letters, digits, underscore; must not start with a digit)"
+    ]
+
+
+def test_invalid_severity(tmp_path):
+    path = write_rules(tmp_path, check_toml(extra='table = "orders"\ncolumn = "id"\nseverity = "fatal"'))
+    assert load_errors(path) == [
+        'check #1 ("c1"): \'severity\' must be \'error\' or \'warning\''
+    ]
+
+
+@pytest.mark.parametrize(
+    "value", ['"30"', "true", "1.5"]
+)
+def test_check_timeout_wrong_type(tmp_path, value):
+    text = check_toml(
+        extra=f'table = "orders"\ncolumn = "id"\ntimeout_seconds = {value}'
+    )
+    path = write_rules(tmp_path, text)
+    assert load_errors(path) == [
+        'check #1 ("c1"): \'timeout_seconds\' must be an integer'
+    ]
+
+
+@pytest.mark.parametrize("value", [0, 601])
+def test_check_timeout_out_of_range(tmp_path, value):
+    text = check_toml(
+        extra=f'table = "orders"\ncolumn = "id"\ntimeout_seconds = {value}'
+    )
+    path = write_rules(tmp_path, text)
+    assert load_errors(path) == [
+        f'check #1 ("c1"): \'timeout_seconds\' must be between 1 and 600 '
+        f"(got {value})"
+    ]
+
+
+def test_description_too_long(tmp_path):
+    long_text = "x" * 501
+    text = check_toml(
+        extra=f'table = "orders"\ncolumn = "id"\ndescription = "{long_text}"'
+    )
+    path = write_rules(tmp_path, text)
+    assert load_errors(path) == [
+        'check #1 ("c1"): \'description\' must be at most 500 characters'
+    ]
+
+
+def test_several_check_errors_reported_in_file_order(tmp_path):
+    text = (
+        check_toml("a", extra='')  # missing table and column
+        + "\n[[checks]]\n"
+        + 'name = "b"\ntype = "bogus"\n'
+        + "\n[[checks]]\n"
+        + 'name = "c"\ntype = "not_null"\ntable = "orders"\ncolumn = "id"\n'
+        + 'severity = "fatal"\n'
+    )
+    path = write_rules(tmp_path, text)
+    assert load_errors(path) == [
+        'check #1 ("a"): missing required key \'table\'',
+        'check #1 ("a"): missing required key \'column\'',
+        'check #2 ("b"): unknown rule type \'bogus\'',
+        'check #3 ("c"): \'severity\' must be \'error\' or \'warning\'',
+    ]
+
+
+def test_top_settings_and_check_errors_together(tmp_path):
+    text = (
+        "schema_version = 2\n"
+        "\n[settings]\n"
+        "sample_limit = 99\n"
+        "\n[[checks]]\n"
+        'name = "c1"\ntype = "not_null"\ntable = "orders"\n'
+    )
+    path = write_rules(tmp_path, text)
+    assert load_errors(path) == [
+        "top level: unsupported schema_version 2 (expected 1)",
+        "settings.sample_limit: must be an integer between 0 and 20 (got 99)",
+        'check #1 ("c1"): missing required key \'column\'',
+    ]

@@ -1,12 +1,15 @@
 """Load and validate the dcheck rules file (TOML)."""
 
+import re
 import tomllib
 from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
+from .database import is_identifier
 from .errors import ConfigError, RulesFileError
 from .models import CheckDef, RulesConfig, Settings
+from .rules import RULES
 
 TOP_LEVEL_KEYS = ("schema_version", "settings", "checks")
 SETTINGS_LIMITS: dict[str, tuple[int, int]] = {
@@ -14,9 +17,16 @@ SETTINGS_LIMITS: dict[str, tuple[int, int]] = {
     "sample_limit": (0, 20),
     "max_value_length": (10, 200),
 }
+COMMON_KEYS = ("name", "type", "severity", "description", "timeout_seconds")
+NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+NAME_RE = re.compile(NAME_PATTERN)
+IDENTIFIER_MESSAGE = (
+    "'{}' must be a valid identifier "
+    "(letters, digits, underscore; must not start with a digit)"
+)
 
 
-def _suggestion(key: str, allowed: tuple[str, ...]) -> str:
+def _suggestion(key: str, allowed) -> str:
     matches = get_close_matches(key, allowed, n=1, cutoff=0.6)
     return f" (did you mean '{matches[0]}'?)" if matches else ""
 
@@ -85,8 +95,143 @@ def _validate_settings(data: dict[str, Any], messages: list[str]) -> Settings:
     return Settings(**values)
 
 
+def _validate_checks(
+    raw_checks: list[dict[str, Any]], messages: list[str]
+) -> list[CheckDef]:
+    checks: list[CheckDef] = []
+    seen_names: set[str] = set()
+    rule_types = sorted(RULES)
+
+    for index, raw in enumerate(raw_checks, start=1):
+        problems: list[str] = []
+        base = f"check #{index}"
+
+        name = raw.get("name")
+        name_valid = isinstance(name, str) and NAME_RE.fullmatch(name) is not None
+        named = f'{base} ("{name}")' if name_valid else base
+
+        def add(text: str, prefix: str = named) -> None:
+            problems.append(f"{prefix}: {text}")
+
+        # name
+        if "name" not in raw:
+            add("missing required key 'name'", base)
+        elif not isinstance(name, str):
+            add("'name' must be a string", base)
+        elif not name_valid:
+            add(f"'name' must match {NAME_PATTERN}", base)
+        elif name in seen_names:
+            add("duplicate check name")
+        else:
+            seen_names.add(name)
+
+        # type
+        rule_cls = None
+        type_value = raw.get("type")
+        type_ok = False
+        if "type" not in raw:
+            add("missing required key 'type'")
+        elif not isinstance(type_value, str):
+            add("'type' must be a string")
+        elif type_value not in RULES:
+            add(
+                f"unknown rule type '{type_value}'"
+                + _suggestion(type_value, rule_types)
+            )
+        else:
+            type_ok = True
+            rule_cls = RULES[type_value]
+
+        # severity
+        severity = "error"
+        if "severity" in raw:
+            value = raw["severity"]
+            if not isinstance(value, str):
+                add("'severity' must be a string")
+            elif value not in ("error", "warning"):
+                add("'severity' must be 'error' or 'warning'")
+            else:
+                severity = value
+
+        # description
+        description = ""
+        if "description" in raw:
+            value = raw["description"]
+            if not isinstance(value, str):
+                add("'description' must be a string")
+            elif len(value) > 500:
+                add("'description' must be at most 500 characters")
+            else:
+                description = value
+
+        # timeout_seconds
+        timeout_seconds = None
+        if "timeout_seconds" in raw:
+            value = raw["timeout_seconds"]
+            if isinstance(value, bool) or not isinstance(value, int):
+                add("'timeout_seconds' must be an integer")
+            elif not 1 <= value <= 600:
+                add(f"'timeout_seconds' must be between 1 and 600 (got {value})")
+            else:
+                timeout_seconds = value
+
+        # table
+        table = None
+        is_custom_sql = type_ok and type_value == "custom_sql"
+        if not is_custom_sql:
+            if "table" not in raw:
+                if type_ok:
+                    add("missing required key 'table'")
+            else:
+                value = raw["table"]
+                if not isinstance(value, str):
+                    add("'table' must be a string")
+                elif not is_identifier(value):
+                    add(IDENTIFIER_MESSAGE.format("table"))
+                else:
+                    table = value
+
+        # unknown keys
+        allowed = set(COMMON_KEYS)
+        if not is_custom_sql:
+            allowed.add("table")
+        if type_ok:
+            allowed |= set(rule_cls.fields)
+        allowed_sorted = sorted(allowed)
+        for key in raw:
+            if key not in allowed:
+                add(f"unknown key '{key}'" + _suggestion(key, allowed_sorted))
+
+        # rule-specific validation
+        params: dict[str, Any] = {}
+        if type_ok:
+            try:
+                params = rule_cls.validate(raw)
+            except ConfigError as exc:
+                for message in exc.messages:
+                    add(message)
+
+        messages.extend(problems)
+
+        if not problems and name_valid and type_ok:
+            checks.append(
+                CheckDef(
+                    index=index,
+                    name=name,
+                    type=type_value,
+                    severity=severity,
+                    description=description,
+                    timeout_seconds=timeout_seconds,
+                    table=table,
+                    params=params,
+                )
+            )
+
+    return checks
+
+
 def load_rules_file(path: str) -> RulesConfig:
-    """Load a rules file and validate the top level and settings.
+    """Load a rules file and validate the full schema.
 
     Raise RulesFileError when the file is missing or not valid TOML, and
     ConfigError with all collected messages when validation fails.
@@ -103,9 +248,16 @@ def load_rules_file(path: str) -> RulesConfig:
     messages: list[str] = []
     _validate_top_level(data, messages)
     settings = _validate_settings(data, messages)
-    if messages:
-        raise ConfigError(messages)
 
     checks: list[CheckDef] = []
-    # Issue #6 validates each [[checks]] entry and builds CheckDef objects here.
+    raw_checks = data.get("checks")
+    if (
+        isinstance(raw_checks, list)
+        and raw_checks
+        and all(isinstance(entry, dict) for entry in raw_checks)
+    ):
+        checks = _validate_checks(raw_checks, messages)
+
+    if messages:
+        raise ConfigError(messages)
     return RulesConfig(settings=settings, checks=checks)
