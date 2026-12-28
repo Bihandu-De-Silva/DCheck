@@ -1,4 +1,4 @@
-"""Build examples/shop.db with the example data (spec Section 17.1)."""
+"""Create the intentionally imperfect example database from spec Section 17.1."""
 
 import argparse
 import sqlite3
@@ -57,9 +57,7 @@ def build_rows(today):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Create the example shop.db database."
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--force",
         action="store_true",

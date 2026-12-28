@@ -1,4 +1,5 @@
-# dcheck — data-quality checks for SQLite databases. Read-only, rules in TOML.
+## DCheck
+# Data-quality checks for SQLite databases.
 
 ## What it does
 
