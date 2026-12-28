@@ -101,18 +101,21 @@ class RegexMatchRule(Rule):
 
         failures = 0
         samples: list[dict[str, Any]] = []
+        sample_limit = ctx.sample_limit
+        time_exceeded = db.time_exceeded
+        append_sample = samples.append
         if not allow_null:
             nulls = db.scalar(
                 f"SELECT COUNT(*) FROM {table} WHERE {column} IS NULL"
             )
             failures += nulls
-            if nulls > 0 and len(samples) < ctx.sample_limit:
+            if nulls > 0 and len(samples) < sample_limit:
                 samples.append({column_name: None})
 
         for (value,) in db.stream(
             f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL"
         ):
-            if db.time_exceeded():
+            if time_exceeded():
                 raise QueryTimeout("query timed out")
             if isinstance(value, str):
                 text = value
@@ -122,8 +125,8 @@ class RegexMatchRule(Rule):
                 text = str(value)
             if matcher(text) is None:
                 failures += 1
-                if len(samples) < ctx.sample_limit:
-                    samples.append({column_name: value})
+                if len(samples) < sample_limit:
+                    append_sample({column_name: value})
 
         if failures == 0:
             message = f"all values in {table_name}.{column_name} match the pattern"

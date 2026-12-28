@@ -33,25 +33,27 @@ def effective_timeout(
 def _preflight(
     db: Database,
     targets: list[tuple[str, str | None]],
-    tables_cache: list[list[str] | None],
-    columns_cache: dict[str, list[str] | None],
+    tables_cache: list[set[str] | None],
+    columns_cache: dict[str, set[str]],
 ) -> tuple[str, str] | None:
     """Check target tables and columns; return (error_kind, message) or None."""
     for table, column in targets:
         if tables_cache[0] is None:
-            tables_cache[0] = db.list_tables()
-        tables = tables_cache[0]
-        if not any(t.lower() == table.lower() for t in tables):
+            tables_cache[0] = {name.lower() for name in db.list_tables()}
+        if table.lower() not in tables_cache[0]:
             return (
                 "missing_table",
                 f'table "{table}" not found in database',
             )
         if column is not None:
             key = table.lower()
-            if key not in columns_cache:
-                columns_cache[key] = db.table_columns(table)
-            columns = columns_cache[key] or []
-            if not any(c.lower() == column.lower() for c in columns):
+            columns = columns_cache.get(key)
+            if columns is None:
+                columns = {
+                    name.lower() for name in (db.table_columns(table) or [])
+                }
+                columns_cache[key] = columns
+            if column.lower() not in columns:
                 return (
                     "missing_column",
                     f'column "{column}" not found in table "{table}"',
@@ -83,8 +85,8 @@ def run_checks(
 
     run_start = time.perf_counter()
     results: list[CheckResult] = []
-    tables_cache: list[list[str] | None] = [None]
-    columns_cache: dict[str, list[str] | None] = {}
+    tables_cache: list[set[str] | None] = [None]
+    columns_cache: dict[str, set[str]] = {}
 
     for check in config.checks:
         check_start = time.perf_counter()

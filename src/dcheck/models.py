@@ -62,14 +62,17 @@ class RunReport:
 
     @property
     def summary(self) -> dict[str, int]:
-        passed = sum(1 for r in self.results if r.status == "pass")
-        failed = sum(
-            1 for r in self.results if r.status == "fail" and r.severity == "error"
-        )
-        warnings = sum(
-            1 for r in self.results if r.status == "fail" and r.severity == "warning"
-        )
-        errors = sum(1 for r in self.results if r.status == "error")
+        passed = failed = warnings = errors = 0
+        for result in self.results:
+            if result.status == "pass":
+                passed += 1
+            elif result.status == "fail":
+                if result.severity == "warning":
+                    warnings += 1
+                else:
+                    failed += 1
+            elif result.status == "error":
+                errors += 1
         return {
             "total": len(self.results),
             "passed": passed,

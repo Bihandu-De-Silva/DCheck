@@ -1,5 +1,4 @@
-## DCheck
-# Data-quality checks for SQLite databases.
+# dcheck — data-quality checks for SQLite databases. Read-only, rules in TOML.
 
 ## What it does
 
@@ -49,8 +48,6 @@ Summary: 4 passed, 6 failed, 1 warning, 0 errors in 0.04 s
 Example: fail if an order date is in the future (`today` is the UTC date at run start).
 
 ```toml
-[[checks]]
-name = "orders_order_date_not_future"
 type = "in_range"
 table = "orders"
 column = "order_date"
@@ -65,12 +62,11 @@ and `[[checks]]`. Optional `[settings]`: `timeout_seconds` (default 30, range 1.
 
 Each `[[checks]]` entry has a unique `name`, a `type`, and (except `custom_sql`) a
 `table`. Optional keys: `severity` (`error` default, or `warning`), `description`,
-`timeout_seconds`. Rule-specific keys are listed in `DCHECK_SPEC.md` Section 10.
+`timeout_seconds`. Rule-specific keys are shown in `examples/dcheck.toml`.
 Unknown keys and bad values give a message that names the check and key, with a
 suggestion when a key is close (for example `colum` → `did you mean 'column'?`).
 
 Run `dcheck validate --rules PATH` to check a rules file without a database.
-See `DCHECK_SPEC.md` for the complete format and message rules.
 
 ## CLI reference
 
@@ -101,9 +97,11 @@ Color is used only for a terminal, and never when `--no-color` or `NO_COLOR` is 
   quoted into SQL.
 - Every check has a hard time limit (SQLite progress handler), and `custom_sql` is
   wrapped as a subquery.
-- No network access and no code from the rules file: TOML is parsed as data only.
-- Sample values are truncated and control characters are escaped as `\xNN`; text and
-  JSON reports are pure ASCII, so reports are safe to share in CI logs.
+- No network access.
+- No code from the rules file: TOML is parsed as data only.
+
+Sample values are truncated and control characters are escaped as `\xNN`. Text and
+JSON reports are pure ASCII, so reports can be shared in CI logs.
 
 ## Limits
 

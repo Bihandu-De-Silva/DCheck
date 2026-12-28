@@ -10,9 +10,14 @@ import click
 from . import __version__
 from .models import CheckResult, RunReport
 
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_WHITESPACE_RE = re.compile(r"\s+")
+
 
 def clean_text(text: str) -> str:
     """Escape control characters as \\xNN (uppercase hex)."""
+    if _CONTROL_RE.search(text) is None:
+        return text
     out: list[str] = []
     for ch in text:
         cp = ord(ch)
@@ -25,8 +30,11 @@ def clean_text(text: str) -> str:
 
 def ascii_safe(text: str) -> str:
     """Apply clean_text, then escape every code point above 126."""
+    cleaned = clean_text(text)
+    if cleaned.isascii():
+        return cleaned
     out: list[str] = []
-    for ch in clean_text(text):
+    for ch in cleaned:
         cp = ord(ch)
         if cp <= 126:
             out.append(ch)
@@ -45,7 +53,7 @@ def _truncate(text: str, limit: int) -> str:
 
 def clean_message(text: str) -> str:
     """Collapse whitespace, escape control chars, cap at 500 characters."""
-    collapsed = re.sub(r"\s+", " ", text).strip()
+    collapsed = _WHITESPACE_RE.sub(" ", text).strip()
     return _truncate(clean_text(collapsed), 500)
 
 

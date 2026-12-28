@@ -18,6 +18,8 @@ SETTINGS_LIMITS: dict[str, tuple[int, int]] = {
     "max_value_length": (10, 200),
 }
 COMMON_KEYS = ("name", "type", "severity", "description", "timeout_seconds")
+_BASE_ALLOWED = frozenset(COMMON_KEYS) | {"table"}
+_BASE_ALLOWED_SORTED = sorted(_BASE_ALLOWED)
 NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
 NAME_RE = re.compile(NAME_PATTERN)
 IDENTIFIER_MESSAGE = (
@@ -101,6 +103,7 @@ def _validate_checks(
     checks: list[CheckDef] = []
     seen_names: set[str] = set()
     rule_types = sorted(RULES)
+    allowed_cache: dict[str, tuple[frozenset[str], list[str]]] = {}
 
     for index, raw in enumerate(raw_checks, start=1):
         problems: list[str] = []
@@ -192,12 +195,18 @@ def _validate_checks(
                     table = value
 
         # unknown keys
-        allowed = set(COMMON_KEYS)
-        if not is_custom_sql:
-            allowed.add("table")
         if type_ok:
-            allowed |= set(rule_cls.fields)
-        allowed_sorted = sorted(allowed)
+            cached = allowed_cache.get(type_value)
+            if cached is None:
+                allowed = set(COMMON_KEYS)
+                if not is_custom_sql:
+                    allowed.add("table")
+                allowed |= set(rule_cls.fields)
+                cached = (frozenset(allowed), sorted(allowed))
+                allowed_cache[type_value] = cached
+            allowed, allowed_sorted = cached
+        else:
+            allowed, allowed_sorted = _BASE_ALLOWED, _BASE_ALLOWED_SORTED
         for key in raw:
             if key not in allowed:
                 add(f"unknown key '{key}'" + _suggestion(key, allowed_sorted))

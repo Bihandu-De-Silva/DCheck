@@ -316,10 +316,9 @@ def validate(rules_path: str) -> None:
 @main.command(help="List the built-in rule types.")
 def rules() -> None:
     names = sorted(RULES)
-    click.echo(f"Built-in rule types ({len(names)}):")
-    click.echo("")
-    for name in names:
-        click.echo(f"  {name:<16}  {RULES[name].summary}")
+    lines = [f"Built-in rule types ({len(names)}):", ""]
+    lines.extend(f"  {name:<16}  {RULES[name].summary}" for name in names)
+    click.echo("\n".join(lines))
 
 
 @main.command(help="Create a starter rules file.")

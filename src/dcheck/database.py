@@ -125,9 +125,7 @@ class Database:
             "ORDER BY name"
         )
         return [
-            name
-            for (name,) in cursor.fetchall()
-            if not name.startswith("sqlite_")
+            name for (name,) in cursor if not name.startswith("sqlite_")
         ]
 
     def table_columns(self, table: str) -> list[str] | None:
@@ -135,7 +133,7 @@ class Database:
         cursor = self.conn.execute(
             "SELECT name FROM pragma_table_info(?)", (table,)
         )
-        columns = [name for (name,) in cursor.fetchall()]
+        columns = [name for (name,) in cursor]
         return columns or None
 
     def has_table(self, name: str) -> bool:
