@@ -171,3 +171,35 @@ def render_text(
         f"in {seconds} s"
     )
     return "\n".join(lines) + "\n"
+
+
+def render_json(report: RunReport) -> str:
+    """Render the run report as strict, deterministic JSON (Section 12.3)."""
+    payload = {
+        "schema_version": 1,
+        "tool": {"name": "dcheck", "version": __version__},
+        "run": {
+            "database": report.database,
+            "rules_file": report.rules_file,
+            "started_at": report.started_at,
+            "duration_ms": report.duration_ms,
+        },
+        "summary": report.summary,
+        "checks": [
+            {
+                "name": result.name,
+                "type": result.type,
+                "severity": result.severity,
+                "description": result.description,
+                "table": result.table,
+                "status": result.status,
+                "failures": result.failures,
+                "message": result.message,
+                "samples": result.samples,
+                "error_kind": result.error_kind,
+                "duration_ms": result.duration_ms,
+            }
+            for result in report.results
+        ],
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=True) + "\n"

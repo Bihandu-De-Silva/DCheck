@@ -1,0 +1,80 @@
+schema_version = 1
+
+[settings]
+timeout_seconds = 30
+sample_limit = 3
+max_value_length = 60
+
+[[checks]]
+name = "customers_id_not_null"
+type = "not_null"
+table = "customers"
+column = "id"
+
+[[checks]]
+name = "customers_email_unique"
+type = "unique"
+table = "customers"
+column = "email"
+
+[[checks]]
+name = "customers_created_not_future"
+type = "in_range"
+table = "customers"
+column = "created_at"
+max = "today"
+
+[[checks]]
+name = "orders_id_not_null"
+type = "not_null"
+table = "orders"
+column = "id"
+
+[[checks]]
+name = "orders_status_accepted"
+type = "accepted_values"
+table = "orders"
+column = "status"
+values = ["pending", "paid", "shipped", "cancelled"]
+
+[[checks]]
+name = "orders_total_in_range"
+type = "in_range"
+table = "orders"
+column = "total"
+min = 0
+
+[[checks]]
+name = "orders_customer_fk"
+type = "foreign_key"
+table = "orders"
+column = "customer_id"
+ref_table = "customers"
+ref_column = "id"
+
+[[checks]]
+name = "orders_order_date_not_future"
+type = "in_range"
+table = "orders"
+column = "order_date"
+max = "today"
+
+[[checks]]
+name = "orders_row_count"
+type = "row_count"
+table = "orders"
+min = 1
+
+[[checks]]
+name = "orders_coupon_format"
+type = "regex_match"
+table = "orders"
+column = "coupon_code"
+pattern = "^[A-Z0-9]{4,10}$"
+severity = "warning"
+
+[[checks]]
+name = "orders_shipped_positive"
+type = "custom_sql"
+description = "A shipped order must have a positive total."
+sql = "SELECT id, status, total FROM orders WHERE status = 'shipped' AND total <= 0"

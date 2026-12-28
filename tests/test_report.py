@@ -1,5 +1,6 @@
-"""Tests for report helpers and the text renderer (issue #19)."""
+"""Tests for report helpers, the text renderer, and JSON output."""
 
+import json
 import re
 
 from conftest import build_report
@@ -8,6 +9,7 @@ from dcheck.report import (
     ascii_safe,
     clean_message,
     clean_text,
+    render_json,
     render_text,
     sanitize_samples,
 )
@@ -311,3 +313,132 @@ def test_render_text_trailing_newline_single():
     )
     assert text_quiet.endswith("\n")
     assert not text_quiet.endswith("\n\n")
+
+
+def _reject_constant(value):
+    raise AssertionError(f"non-strict JSON constant: {value}")
+
+
+def test_render_json_key_order_and_values():
+    report = sample_report()
+    text = render_json(report)
+    assert text.endswith("\n")
+    assert not text.endswith("\n\n")
+    assert text.isascii()
+    obj = json.loads(text, parse_constant=_reject_constant)
+    assert list(obj.keys()) == [
+        "schema_version",
+        "tool",
+        "run",
+        "summary",
+        "checks",
+    ]
+    assert obj["schema_version"] == 1
+    assert list(obj["tool"].keys()) == ["name", "version"]
+    assert obj["tool"] == {"name": "dcheck", "version": "0.1.0"}
+    assert list(obj["run"].keys()) == [
+        "database",
+        "rules_file",
+        "started_at",
+        "duration_ms",
+    ]
+    assert obj["run"] == {
+        "database": "shop.db",
+        "rules_file": "dcheck.toml",
+        "started_at": "2026-12-27T09:00:00Z",
+        "duration_ms": 40,
+    }
+    assert list(obj["summary"].keys()) == [
+        "total",
+        "passed",
+        "failed",
+        "warnings",
+        "errors",
+    ]
+    assert obj["summary"] == {
+        "total": 3,
+        "passed": 1,
+        "failed": 1,
+        "warnings": 0,
+        "errors": 1,
+    }
+    assert [list(check.keys()) for check in obj["checks"]] == [
+        [
+            "name",
+            "type",
+            "severity",
+            "description",
+            "table",
+            "status",
+            "failures",
+            "message",
+            "samples",
+            "error_kind",
+            "duration_ms",
+        ]
+    ] * 3
+    assert obj["checks"][0] == {
+        "name": "orders_id_not_null",
+        "type": "not_null",
+        "severity": "error",
+        "description": "",
+        "table": "t",
+        "status": "pass",
+        "failures": 0,
+        "message": "no NULL values in orders.id",
+        "samples": [],
+        "error_kind": None,
+        "duration_ms": 1,
+    }
+    assert obj["checks"][1]["samples"] == [{"status": "pendig"}]
+    assert obj["checks"][1]["error_kind"] is None
+    assert obj["checks"][2]["table"] is None
+    assert obj["checks"][2]["failures"] is None
+    assert obj["checks"][2]["error_kind"] == "timeout"
+
+
+def test_render_json_ascii_and_sample_rows():
+    row = result(
+        name="fmt",
+        status="fail",
+        failures=1,
+        message="bad",
+        samples=sanitize_samples(
+            [
+                {
+                    "b": "Jos\u00e9",
+                    "a": None,
+                    "inf": float("inf"),
+                    "nan": float("nan"),
+                    "n": 3,
+                }
+            ],
+            60,
+        ),
+    )
+    text = render_json(build_report([row]))
+    obj = json.loads(text, parse_constant=_reject_constant)
+    samples = obj["checks"][0]["samples"]
+    assert samples == [
+        {
+            "b": "Jos\u00e9",
+            "a": None,
+            "inf": "Infinity",
+            "nan": "NaN",
+            "n": 3,
+        }
+    ]
+    assert list(samples[0].keys()) == ["b", "a", "inf", "nan", "n"]
+    assert '"Infinity"' in text
+    assert '"NaN"' in text
+    assert "\\u00e9" in text
+    assert text.isascii()
+
+
+def test_render_json_description_is_always_string():
+    row = result(name="d", description="", message="ok")
+    obj = json.loads(render_json(build_report([row])))
+    assert obj["checks"][0]["description"] == ""
+    assert obj["checks"][0]["samples"] == []
+    assert obj["checks"][0]["error_kind"] is None
+    assert obj["checks"][0]["table"] == "t"

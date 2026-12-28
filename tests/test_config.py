@@ -417,3 +417,27 @@ def test_top_settings_and_check_errors_together(tmp_path):
         "settings.sample_limit: must be an integer between 0 and 20 (got 99)",
         'check #1 ("c1"): missing required key \'column\'',
     ]
+
+
+def test_example_rules_file_appendix_a():
+    path = Path(__file__).resolve().parents[1] / "examples" / "dcheck.toml"
+    config = load_rules_file(str(path))
+    assert config.settings == Settings(30, 3, 60)
+    assert len(config.checks) == 11
+    assert [check.name for check in config.checks] == [
+        "customers_id_not_null",
+        "customers_email_unique",
+        "customers_created_not_future",
+        "orders_id_not_null",
+        "orders_status_accepted",
+        "orders_total_in_range",
+        "orders_customer_fk",
+        "orders_order_date_not_future",
+        "orders_row_count",
+        "orders_coupon_format",
+        "orders_shipped_positive",
+    ]
+    assert config.checks[9].severity == "warning"
+    assert config.checks[10].description == (
+        "A shipped order must have a positive total."
+    )
