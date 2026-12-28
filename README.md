@@ -1,5 +1,5 @@
-## DCheck
-# Data-quality checks for SQLite databases.
+# DCheck
+## Data-quality checks for SQLite databases.
 
 ## What it does
 
